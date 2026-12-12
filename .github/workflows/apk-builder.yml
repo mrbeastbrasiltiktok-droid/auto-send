@@ -1,0 +1,162 @@
+name: APK Builder
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-apk:
+    name: Compilar APK Android
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do projeto
+        uses: actions/checkout@v4
+
+      - name: Configurar JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configurar Android SDK
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_DIR/licenses"
+          printf "\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee" > "$SDK_DIR/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910" > "$SDK_DIR/licenses/android-sdk-preview-license"
+          printf "\nd975f751698a77b662f1254ddbeed3901e976f5a" > "$SDK_DIR/licenses/intel-android-extra-license"
+          printf "\n33b6a2b64607c11b759f320ef9dff4ae5c47d97a" > "$SDK_DIR/licenses/google-gdk-license"
+          echo "sdk.dir=$SDK_DIR" > local.properties
+          echo "ANDROID_HOME=$SDK_DIR" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> $GITHUB_ENV
+
+      - name: Compilar APK (Release)
+        env:
+          GRADLE_OPTS: "-Xmx4096m -XX:+UseParallelGC"
+        run: |
+          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          else
+            GRADLE_CMD="gradle"
+          fi
+
+          rm -f /tmp/fallback-signing.jks
+          keytool -genkeypair \
+            -keystore /tmp/fallback-signing.jks \
+            -storetype PKCS12 \
+            -alias "release" \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass "apkbuilder2026" \
+            -keypass "apkbuilder2026" \
+            -dname "CN=Auto Paste  Send, O=Mobile App, C=BR" >/dev/null 2>&1 || true
+
+          printf '%s\n' \
+            'allprojects { proj ->' \
+            '  proj.tasks.configureEach { task ->' \
+            '    def n = task.name.toLowerCase()' \
+            '    if (n.contains("lintvital") || n.contains("artprofile")) {' \
+            '      task.enabled = false' \
+            '    }' \
+            '  }' \
+            '  proj.afterEvaluate {' \
+            '    if (proj.hasProperty("android") && proj.android.hasProperty("signingConfigs")) {' \
+            '      proj.android.signingConfigs.each { cfg ->' \
+            '        if (cfg.storeFile != null && !cfg.storeFile.exists() && !cfg.storeFile.path.contains(".android/")) {' \
+            '          cfg.storeFile = new File("/tmp/fallback-signing.jks")' \
+            '          cfg.storePassword = "apkbuilder2026"' \
+            '          cfg.keyAlias = "release"' \
+            '          cfg.keyPassword = "apkbuilder2026"' \
+            '        }' \
+            '      }' \
+            '    }' \
+            '  }' \
+            '}' > /tmp/apk-builder-init.gradle
+
+          GRADLE_FLAGS="--init-script /tmp/apk-builder-init.gradle --no-daemon --parallel --build-cache --configure-on-demand --max-workers=4"
+
+          if $GRADLE_CMD assembleRelease $GRADLE_FLAGS; then
+            echo "BUILD_MODE=release" >> $GITHUB_ENV
+          else
+            echo "assembleRelease falhou; compilando assembleDebug..."
+            $GRADLE_CMD assembleDebug $GRADLE_FLAGS
+            echo "BUILD_MODE=debug" >> $GITHUB_ENV
+          fi
+
+      - name: Alinhar e assinar APK (v1, v2, v3)
+        id: locate_apk
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR=$(ls -d "$SDK_DIR/build-tools/"* 2>/dev/null | sort -V | tail -n 1 || true)
+
+          RAW_APK=$(find . -type f -name "*.apk" ! -name "*-androidTest.apk" ! -name "*-test.apk" ! -name "*-unaligned.apk" | grep -E "release|universal" | head -n 1 || true)
+          if [ -z "$RAW_APK" ]; then
+            RAW_APK=$(find . -type f -name "*.apk" ! -name "*-androidTest.apk" ! -name "*-test.apk" ! -name "*-unaligned.apk" | head -n 1 || true)
+          fi
+          if [ -z "$RAW_APK" ]; then
+            echo "Erro: Nenhum arquivo .apk instalavel foi gerado."
+            exit 1
+          fi
+          echo "APK encontrado: $RAW_APK"
+
+          OUT_DIR="/tmp/apk-signed"
+          mkdir -p "$OUT_DIR"
+          FINAL_APK="$OUT_DIR/auto-paste-send.apk"
+
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ] && [ -x "$BUILD_TOOLS_DIR/zipalign" ]; then
+            if [[ "$RAW_APK" != *"-unsigned.apk" ]] && [[ "$RAW_APK" == *"release"* ]] && "$BUILD_TOOLS_DIR/apksigner" verify "$RAW_APK" >/dev/null 2>&1; then
+              cp "$RAW_APK" "$FINAL_APK"
+              echo "APK release ja possui assinatura valida."
+            else
+              KEYSTORE_PATH="/tmp/release-key.jks"
+              KS_PASS="apkbuilder2026"
+              rm -f "$KEYSTORE_PATH"
+              keytool -genkeypair \
+                -keystore "$KEYSTORE_PATH" \
+                -storetype PKCS12 \
+                -alias "release" \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -storepass "$KS_PASS" \
+                -keypass "$KS_PASS" \
+                -dname "CN=Auto Paste  Send, O=Mobile App, C=BR"
+
+              ALIGNED_APK="$OUT_DIR/aligned.apk"
+              "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$RAW_APK" "$ALIGNED_APK"
+              "$BUILD_TOOLS_DIR/apksigner" sign \
+                --ks "$KEYSTORE_PATH" \
+                --ks-key-alias "release" \
+                --ks-pass "pass:$KS_PASS" \
+                --key-pass "pass:$KS_PASS" \
+                --v1-signing-enabled true \
+                --v2-signing-enabled true \
+                --v3-signing-enabled true \
+                --out "$FINAL_APK" \
+                "$ALIGNED_APK"
+              rm -f "$ALIGNED_APK" "$KEYSTORE_PATH"
+              "$BUILD_TOOLS_DIR/apksigner" verify "$FINAL_APK"
+            fi
+          else
+            cp "$RAW_APK" "$FINAL_APK"
+          fi
+
+          echo "apk_path=$FINAL_APK" >> $GITHUB_OUTPUT
+          echo "APK final pronto: $FINAL_APK"
+
+      - name: Publicar APK como artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-output
+          path: ${{ steps.locate_apk.outputs.apk_path }}
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

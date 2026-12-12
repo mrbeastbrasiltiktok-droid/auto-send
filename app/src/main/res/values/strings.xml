@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Auto Paste &amp; Send</string>
+    <string name="accessibility_service_label">Auto Paste &amp; Send — Assistente de Campo</string>
+    <string name="accessibility_service_description">Permite tocar na posição configurada do campo de mensagem, abrir o teclado, colar o texto da área de transferência e acionar o envio em loop somente enquanto iniciado no painel flutuante.</string>
+    <string name="notification_channel_overlay">Painel Flutuante</string>
+    <string name="notification_channel_overlay_desc">Mantém o painel flutuante ativo sobre outros aplicativos.</string>
+    <string name="notification_channel_capture">Captura de Tela</string>
+    <string name="notification_channel_capture_desc">Captura temporária de tela inteira para seleção visual do campo.</string>
+    <string name="overlay_notification_title">Auto Paste &amp; Send ativo</string>
+    <string name="overlay_notification_text">Painel flutuante pronto sobre outros aplicativos.</string>
+    <string name="overlay_action_stop">Encerrar Painel</string>
+    <string name="capture_notification_title">Capturando tela inteira</string>
+    <string name="capture_notification_text">Obtendo imagem completa para seleção visual de posição.</string>
+</resources>

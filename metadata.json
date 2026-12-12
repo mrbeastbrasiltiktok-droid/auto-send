@@ -1,0 +1,6 @@
+{
+  "name": "Auto Paste & Send",
+  "description": "Minimalist Premium Dark utility to automate clipboard pasting into configured message fields with floating overlay controls and explicit send confirmation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
